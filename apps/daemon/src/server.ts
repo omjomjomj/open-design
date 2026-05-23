@@ -561,7 +561,7 @@ export function createSseResponse(res, { keepAliveIntervalMs = SSE_KEEPALIVE_INT
   };
 }
 
-export async function startServer({ port = 7456, host = process.env.OD_BIND_HOST || '0.0.0.0', returnServer = false } = {}) {
+export async function startServer({ port = 7456, host = process.env.OD_BIND_HOST || '127.0.0.1', returnServer = false } = {}) {
   let resolvedPort = port;
   const app = express();
   app.use(express.json({ limit: '4mb' }));
@@ -711,14 +711,14 @@ export async function startServer({ port = 7456, host = process.env.OD_BIND_HOST
       if (!req.file) return res.status(400).json({ error: 'zip file required' });
       const originalName = req.file.originalname || 'Claude Design export.zip';
       if (!/\.zip$/i.test(originalName)) {
-        fs.promises.unlink(req.file.path).catch(() => {});
+        cleanupUploadFile(req.file.path);
         return res.status(400).json({ error: 'expected a .zip file' });
       }
       const id = randomId();
       const now = Date.now();
       const baseName = originalName.replace(/\.zip$/i, '').trim() || 'Claude Design import';
       const imported = await importClaudeDesignZip(req.file.path, projectDir(PROJECTS_DIR, id));
-      fs.promises.unlink(req.file.path).catch(() => {});
+      cleanupUploadFile(req.file.path);
 
       const project = insertProject(db, {
         id,
@@ -751,7 +751,7 @@ export async function startServer({ port = 7456, host = process.env.OD_BIND_HOST
         files: imported.files,
       });
     } catch (err) {
-      if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+      cleanupUploadFile(req.file?.path);
       res.status(400).json({ error: String(err) });
     }
   });
@@ -1414,7 +1414,8 @@ export async function startServer({ port = 7456, host = process.env.OD_BIND_HOST
         console.error('[deploy/preflight]', err);
       }
       const status = err instanceof DeployError ? err.status : 400;
-      sendApiError(res, status, status === 404 ? 'FILE_NOT_FOUND' : 'BAD_REQUEST', String(err?.message || err));
+      const message = err instanceof Error ? err.message : String(err);
+      sendApiError(res, status, status === 404 ? 'FILE_NOT_FOUND' : 'BAD_REQUEST', message);
     }
   });
 
@@ -1549,7 +1550,7 @@ export async function startServer({ port = 7456, host = process.env.OD_BIND_HOST
             desiredName,
             buf,
           );
-          fs.promises.unlink(req.file.path).catch(() => {});
+          cleanupUploadFile(req.file.path);
           /** @type {import('@open-design/contracts').ProjectFileResponse} */
           const body = { file: meta };
           return res.json(body);
@@ -2431,6 +2432,16 @@ export async function startServer({ port = 7456, host = process.env.OD_BIND_HOST
 
 function randomId() {
   return randomUUID();
+}
+
+// Removes a multer-uploaded temp file. Logs but does not throw, so it can
+// be used in success and error paths without obscuring the original error.
+function cleanupUploadFile(filePath) {
+  if (!filePath) return;
+  fs.promises.unlink(filePath).catch((err) => {
+    if (err && err.code === 'ENOENT') return;
+    console.warn(`[od] failed to remove upload temp file ${filePath}:`, err && err.message ? err.message : err);
+  });
 }
 
 function sanitizeSlug(text) {

@@ -8,8 +8,11 @@
 // folder altogether (`OD_OPENAI_API_KEY=… node daemon/cli.js`).
 //
 // The file is intentionally simple JSON — no encryption, no schema
-// versioning yet. The daemon listens on 127.0.0.1 only and the workspace
-// is already trusted, so adding a vault here would mostly be theatre.
+// versioning yet. The daemon defaults to listening on 127.0.0.1 and the
+// workspace is already trusted, so adding a vault here would mostly be
+// theatre. If you bind the daemon beyond loopback (--host / OD_BIND_HOST)
+// you should keep keys out of `.od/media-config.json` and pass them via
+// env vars instead, since the file is plaintext on disk.
 // We DO mask keys when reading via the GET endpoint so the UI doesn't
 // echo secrets back into the DOM.
 
@@ -150,6 +153,27 @@ export async function writeConfig(projectRoot, body) {
       typeof entry.baseUrl === 'string' && entry.baseUrl.trim()
         ? entry.baseUrl.trim()
         : '';
+    if (baseUrl) {
+      // Reject non-http(s) schemes so a malformed entry can't redirect a
+      // generation request through file://, javascript:, gopher://, etc.
+      // Localhost / private IPs are intentionally allowed (self-hosted
+      // OpenAI-compatible endpoints are a supported config).
+      let parsed;
+      try {
+        parsed = new URL(baseUrl);
+      } catch {
+        const err = new Error(`invalid baseUrl for provider ${id}: not a valid URL`);
+        err.status = 400;
+        throw err;
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        const err = new Error(
+          `invalid baseUrl for provider ${id}: only http(s) is allowed (got ${parsed.protocol})`,
+        );
+        err.status = 400;
+        throw err;
+      }
+    }
     if (!apiKey && !baseUrl) continue;
     next[id] = { apiKey, baseUrl };
   }

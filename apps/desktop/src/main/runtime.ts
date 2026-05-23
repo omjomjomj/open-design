@@ -187,8 +187,13 @@ function ensureWindowVisible(window: BrowserWindow): void {
 // makes Electron show the native Save As panel before the download starts.
 const SAVE_AS_EXTENSIONS = new Set([".pptx"]);
 
-function attachDownloadSaveAsDialog(window: BrowserWindow): void {
-  window.webContents.session.on("will-download", (_event, item) => {
+function attachDownloadSaveAsDialog(window: BrowserWindow): () => void {
+  // The listener is attached at the session layer, which is shared across
+  // BrowserWindows that use the default partition. Return a detacher so the
+  // window's close handler can remove it instead of leaking a listener per
+  // window open/close cycle.
+  const session = window.webContents.session;
+  const handler = (_event: unknown, item: Electron.DownloadItem) => {
     const filename = item.getFilename();
     const dot = filename.lastIndexOf(".");
     const ext = dot >= 0 ? filename.slice(dot).toLowerCase() : "";
@@ -201,7 +206,9 @@ function attachDownloadSaveAsDialog(window: BrowserWindow): void {
         { name: "All Files", extensions: ["*"] },
       ],
     });
-  });
+  };
+  session.on("will-download", handler);
+  return () => session.off("will-download", handler);
 }
 
 export async function createDesktopRuntime(options: DesktopRuntimeOptions): Promise<DesktopRuntime> {
@@ -220,15 +227,17 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
   });
   installWindowChromeCssHook(window);
   showWindowButtons(window);
-  attachDownloadSaveAsDialog(window);
+  const detachDownloadHandler = attachDownloadSaveAsDialog(window);
   let currentUrl: string | null = null;
   let stopped = false;
   let timer: NodeJS.Timeout | null = null;
 
-  window.on("focus", () => showWindowButtons(window));
-  window.on("blur", () => showWindowButtons(window));
+  const onFocus = () => showWindowButtons(window);
+  const onBlur = () => showWindowButtons(window);
+  window.on("focus", onFocus);
+  window.on("blur", onBlur);
 
-  (window.webContents as any).on("console-message", (event: { level?: number | string; message?: string }) => {
+  const onConsoleMessage = (event: { level?: number | string; message?: string }) => {
     const level = typeof event.level === "number" ? mapConsoleLevel(event.level) : (event.level ?? "log");
     consoleEntries.push({
       level,
@@ -238,7 +247,8 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
     if (consoleEntries.length > MAX_CONSOLE_ENTRIES) {
       consoleEntries.splice(0, consoleEntries.length - MAX_CONSOLE_ENTRIES);
     }
-  });
+  };
+  (window.webContents as any).on("console-message", onConsoleMessage);
 
   await window.loadURL(createPendingHtml());
   showWindowButtons(window);
@@ -290,7 +300,13 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
         clearTimeout(timer);
         timer = null;
       }
-      if (!window.isDestroyed()) window.close();
+      detachDownloadHandler();
+      if (!window.isDestroyed()) {
+        window.off("focus", onFocus);
+        window.off("blur", onBlur);
+        (window.webContents as any).off("console-message", onConsoleMessage);
+        window.close();
+      }
     },
     console() {
       return { entries: [...consoleEntries] };
